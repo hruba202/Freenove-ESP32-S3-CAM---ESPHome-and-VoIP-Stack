@@ -1,0 +1,278 @@
+# INMP441 + MAX98357A + ST7789V 240x240 without CS. See README.md.
+packages:
+  freenove_camera: !include freenove-camera.yaml
+
+esphome:
+  includes:
+    - support/camera_retry.h
+    - support/contact_camera.h
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [voip_stack, online_image]
+
+api:
+  custom_services: true
+
+i2s_audio:
+  - id: rx_i2s
+    i2s_bclk_pin: GPIO38
+    i2s_lrclk_pin: GPIO39
+  - id: tx_i2s
+    i2s_bclk_pin: GPIO42
+    i2s_lrclk_pin: GPIO41
+
+microphone:
+  - platform: i2s_audio
+    id: mic_main
+    adc_type: external
+    i2s_audio_id: rx_i2s
+    i2s_din_pin: GPIO40
+    channel: stereo
+    sample_rate: 16000
+    bits_per_sample: 32bit
+    correct_dc_offset: true
+
+speaker:
+- platform: i2s_audio
+  id: hw_speaker
+  dac_type: external
+  i2s_audio_id: tx_i2s
+  i2s_dout_pin: GPIO1
+  channel: mono
+  sample_rate: 48000
+  bits_per_sample: 16bit
+  buffer_duration: 128ms
+- platform: resampler
+  id: voip_speaker_input
+  output_speaker: hw_speaker
+  task_stack_in_psram: true
+  sample_rate: 48000
+  bits_per_sample: 16
+  num_channels: 1
+  buffer_duration: 128ms
+
+button:
+- platform: template
+  name: Call
+  id: call_button
+  icon: mdi:phone
+  on_press:
+  - voip_stack.call_toggle: null
+- platform: template
+  name: Next Contact
+  id: next_contact_button
+  icon: mdi:skip-next
+  on_press:
+  - voip_stack.next_contact: null
+- platform: template
+  name: Previous Contact
+  id: prev_contact_button
+  icon: mdi:skip-previous
+  on_press:
+  - voip_stack.prev_contact: null
+- platform: template
+  name: Decline
+  id: decline_button
+  icon: mdi:phone-hangup
+  on_press:
+  - voip_stack.decline_call: null
+- platform: restart
+  name: Restart
+  entity_category: config
+- platform: template
+  name: VoIP Diagnostics
+  entity_category: diagnostic
+  icon: mdi:clipboard-text-search
+  on_press:
+  - voip_stack.dump_diagnostics: null
+
+switch:
+- platform: voip_stack
+  auto_answer:
+    id: auto_answer_switch
+    name: Auto Answer
+    icon: mdi:phone-in-talk
+    restore_mode: RESTORE_DEFAULT_OFF
+  dnd:
+    id: dnd_switch
+    name: Do Not Disturb
+    icon: mdi:minus-circle
+    restore_mode: RESTORE_DEFAULT_OFF
+- platform: template
+  id: camera_preview
+  name: Interkom nahled kamery
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_ON
+  on_turn_on:
+  - lambda: !lambda |-
+      contact_camera::retry.reset();
+  on_turn_off:
+  - lambda: !lambda |-
+      id(remote_camera).release(); contact_camera::visible = false;
+
+voip_stack:
+  id: phone
+  transport: udp
+  sip_port: 5060
+  rtp_port: 40000
+  use_ha_as_first_contact: true
+  task_stacks_in_psram: true
+  buffers_in_psram: true
+  microphone_source:
+    microphone: mic_main
+    bits_per_sample: 16
+    channels: [1]
+    gain_factor: 1
+  speaker: voip_speaker_input
+  on_calling:
+    - lambda: contact_camera::call_peer = peer;
+  on_ringing:
+    - lambda: contact_camera::call_peer = peer;
+  on_in_call:
+    - lambda: contact_camera::call_peer = peer;
+  on_idle:
+    - lambda: contact_camera::call_peer.clear();
+  audio:
+    tx:
+      sample_rate: 16000
+      pcm_format: s16le
+      channels: 1
+      frame_ms: 16
+    tx_formats:
+    - sample_rate: 16000
+      pcm_format: s16le
+      channels: 1
+      frame_ms: 10
+    rx:
+      sample_rate: 48000
+      pcm_format: s16le
+      channels: 1
+      frame_ms: 10
+    rx_formats:
+    - sample_rate: 32000
+      pcm_format: s16le
+      channels: 1
+      frame_ms: 16
+    - sample_rate: 16000
+      pcm_format: s16le
+      channels: 1
+      frame_ms: 10
+    - sample_rate: 16000
+      pcm_format: s16le
+      channels: 1
+      frame_ms: 16
+    - sample_rate: 16000
+      pcm_format: s16le
+      channels: 1
+      frame_ms: 32
+  delete_contact_missing_from:
+    updates_number: 1
+
+text_sensor:
+- platform: voip_stack
+  type: transport
+  id: voip_transport
+  name: VoIP Transport
+- platform: voip_stack
+  type: sip_snapshot
+  id: voip_sip_snapshot
+  name: VoIP SIP Snapshot
+- platform: homeassistant
+  id: camera_roster
+  entity_id: ${phonebook_entity}
+  attribute: roster_json
+  internal: true
+  on_value:
+  - lambda: !lambda |-
+      contact_camera::roster(x);
+substitutions:
+  ha_url: !secret 'ha_url'
+  phonebook_entity: sensor.voip_phonebook
+
+spi:
+  id: display_spi
+  clk_pin: GPIO47
+  mosi_pin: GPIO21
+display:
+- platform: mipi_spi
+  id: main_display
+  spi_id: display_spi
+  model: ST7789V
+  data_rate: 20MHz
+  spi_mode: MODE3
+  dc_pin: GPIO14
+  reset_pin: GPIO2
+  dimensions:
+    width: 240
+    height: 240
+    offset_width: 0
+    offset_height: 0
+  transform:
+    swap_xy: false
+    mirror_x: false
+    mirror_y: false
+  invert_colors: true
+  auto_clear_enabled: true
+  update_interval: 500ms
+  lambda: !lambda |-
+    it.fill(Color::BLACK);
+    std::string peer = !id(phone).is_idle() ? contact_camera::call_peer : id(phone).get_current_destination();
+    it.printf(4, 2, id(ui_font), "%.26s", peer.c_str());
+    if (id(camera_preview).state && contact_camera::visible && millis() - contact_camera::last_frame < 10000)
+      it.image(0, 26, id(remote_camera));
+    else it.print(8, 90, id(ui_font), !id(camera_preview).state ? "Nahled vypnuty" : contact_camera::active_camera.empty() ? "Kontakt nema kameru" : "Obnovuji obraz z HA");
+    it.print(4, 190, id(ui_font), id(phone).get_call_state_str());
+http_request:
+  timeout: 5s
+  follow_redirects: false
+  verify_ssl: true
+font:
+- file: gfonts://Roboto
+  id: ui_font
+  size: 16
+  glyphs:
+  - ' !"#$%&''()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~ěščřžýáíéúůďťňóĚŠČŘŽÝÁÍÉÚŮĎŤŇÓ'
+image:
+- platform: online_image
+  id: remote_camera
+  url: ${ha_url}/api/
+  format: JPEG
+  type: RGB565
+  resize: 240x160
+  update_interval: never
+  buffer_size: 16384
+  request_headers:
+    Authorization: !secret 'ha_camera_authorization'
+  on_download_finished:
+  - lambda: !lambda |-
+      if (contact_camera::retry.failures) ESP_LOGI("contact_camera", "Obraz obnoven");
+      contact_camera::retry.reset();
+      contact_camera::visible = true; contact_camera::last_frame = millis();
+  on_error:
+  - lambda: !lambda |-
+      contact_camera::visible = false;
+      const int status = id(remote_camera).get_last_http_status();
+      contact_camera::retry.fail(status, millis());
+      if (contact_camera::retry.blocked) {
+        ESP_LOGW("contact_camera", "Nahled zastaven: HTTP %d. Oprav pristup/entitu a rucne zapni nahled.", status);
+        id(camera_preview).turn_off();
+      } else {
+        ESP_LOGW("contact_camera", "Docasna chyba obrazu (HTTP %d), dalsi pokus za %u s", status, (unsigned)(contact_camera::retry.wait / 1000));
+      }
+json: {}
+
+interval:
+- interval: 250ms
+  then:
+  - lambda: !lambda |-
+      contact_camera::select(!id(phone).is_idle() ? contact_camera::call_peer : id(phone).get_current_destination(), id(remote_camera));
+- interval: 2s
+  then:
+  - lambda: !lambda |-
+      if (!contact_camera::active_camera.empty() && !id(remote_camera).is_decoding() && id(camera_preview).state && contact_camera::retry.ready(millis())) {
+        id(remote_camera).set_url(std::string("${ha_url}") + "/api/camera_proxy/" + contact_camera::active_camera);
+        id(remote_camera).update();
+      }
